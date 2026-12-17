@@ -131,8 +131,9 @@ void KamstrupRadiusSensor::dump_config() { LOG_SENSOR("", "KamstrupRadius Sensor
 
 bool KamstrupRadiusSensor::decrypt(const VectorView& frame){
 
-  if(frame.size() < headersize+footersize+12+18){
+  if(frame.size() < headersize+footersize+12+18 || frame.size() > sizeof(decryptedFrameBuffer)){
     ESP_LOGW(TAG, "Invalid frame size.");
+    return false;
   }
   memcpy(decryptedFrameBuffer, &frame.front(), frame.size());
     
@@ -146,32 +147,62 @@ bool KamstrupRadiusSensor::decrypt(const VectorView& frame){
   uint8_t additional_authenticated_data[17];
   memcpy(additional_authenticated_data,decryptedFrameBuffer+headersize+13,1);
   memcpy(additional_authenticated_data+1,authentication_key,16);
-  
-  uint8_t authentication_tag[12];
-  memcpy(authentication_tag,decryptedFrameBuffer+headersize+frame.size()-headersize-footersize-12,12);
- 
-  uint8_t cipher_text[frame.size()-headersize-footersize-18-12];
-  memcpy(cipher_text,decryptedFrameBuffer+headersize+18,frame.size()-headersize-footersize-12-18);
- 
-  uint8_t plaintext[sizeof(cipher_text)];
 
+  // Cipher text starts 18 bytes into the payload; the 12-byte tag follows it directly.
+  uint8_t *cipher_text = decryptedFrameBuffer+headersize+18;
+  const size_t cipher_len = frame.size()-headersize-footersize-18-12;
+  uint8_t plaintext[cipher_len];
+
+#ifdef KAMSTRUP_LEGACY_GCM
+  const uint8_t *authentication_tag = cipher_text + cipher_len;
   mbedtls_gcm_init(&m_ctx);
   int success = mbedtls_gcm_setkey(&m_ctx, MBEDTLS_CIPHER_ID_AES, encryption_key, sizeof(encryption_key)*8);
   if (0 != success ) {
     ESP_LOGW(TAG, "Setkey failed: %i" ,success);
+    mbedtls_gcm_free(&m_ctx);
     return false;
   }
-  success = mbedtls_gcm_auth_decrypt(&m_ctx, sizeof(cipher_text), initialization_vector, sizeof(initialization_vector), 
-    additional_authenticated_data, sizeof(additional_authenticated_data), authentication_tag, sizeof(authentication_tag), 
+  success = mbedtls_gcm_auth_decrypt(&m_ctx, cipher_len, initialization_vector, sizeof(initialization_vector), 
+    additional_authenticated_data, sizeof(additional_authenticated_data), authentication_tag, 12, 
     cipher_text, plaintext);
+  mbedtls_gcm_free(&m_ctx);
   if (0 != success) {
     ESP_LOGW(TAG, "authdecrypt failed: %i" ,success);
     return false;
   }
-  mbedtls_gcm_free(&m_ctx);
+#else
+  const psa_algorithm_t alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_GCM, 12);
+  if (key_id_ == 0) {
+    psa_status_t status = psa_crypto_init();
+    if (status != PSA_SUCCESS) {
+      ESP_LOGW(TAG, "psa_crypto_init failed: %i", (int) status);
+      return false;
+    }
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attributes, sizeof(encryption_key)*8);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_algorithm(&attributes, alg);
+    status = psa_import_key(&attributes, encryption_key, sizeof(encryption_key), &key_id_);
+    psa_reset_key_attributes(&attributes);
+    if (status != PSA_SUCCESS) {
+      ESP_LOGW(TAG, "Setkey failed: %i", (int) status);
+      key_id_ = 0;
+      return false;
+    }
+  }
+  size_t plaintext_len = 0;
+  psa_status_t status = psa_aead_decrypt(key_id_, alg, initialization_vector, sizeof(initialization_vector),
+    additional_authenticated_data, sizeof(additional_authenticated_data), cipher_text, cipher_len + 12,
+    plaintext, sizeof(plaintext), &plaintext_len);
+  if (status != PSA_SUCCESS || plaintext_len != cipher_len) {
+    ESP_LOGW(TAG, "authdecrypt failed: %i", (int) status);
+    return false;
+  }
+#endif
     
   //copy replace encrypted data with decrypted for mbusparser library. Checksum not updated. Hopefully not needed
-  memcpy(decryptedFrameBuffer+headersize+18,plaintext,sizeof(plaintext));
+  memcpy(cipher_text,plaintext,sizeof(plaintext));
   decryptedFrame = VectorView(decryptedFrameBuffer,frame.size());
   
   return true;

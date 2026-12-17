@@ -4,9 +4,18 @@
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/uart/uart.h"
 #include <stdlib.h>
+// ESP-IDF 6 ships Mbed TLS 4 / TF-PSA-Crypto: the legacy GCM API is private
+// there, so AES-GCM goes through PSA. Older frameworks keep the GCM API.
+#if __has_include("mbedtls/gcm.h")
+#define KAMSTRUP_LEGACY_GCM
 #define MBEDTLS_CONFIG_FILE "mbedtls/esp_config.h"
 #include "mbedtls/gcm.h"
 #include "mbedtls/cipher.h"
+#elif __has_include("psa/crypto.h")
+#include "psa/crypto.h"
+#else
+#error "kamstrup-radius needs mbedtls/gcm.h or psa/crypto.h for AES-GCM"
+#endif
 #include "mbusparser.h"
 
 namespace esphome {
@@ -101,7 +110,11 @@ class KamstrupRadiusSensor : public sensor::Sensor, public Component, public uar
   sensor::Sensor *reactiveenergyimport_sensor_{nullptr};
   sensor::Sensor *reactiveenergyexport_sensor_{nullptr};
 
+#ifdef KAMSTRUP_LEGACY_GCM
   mbedtls_gcm_context m_ctx;
+#else
+  psa_key_id_t key_id_{0};  // imported once, on the first frame
+#endif
   bool decrypt(const VectorView& frame);
 
 };
