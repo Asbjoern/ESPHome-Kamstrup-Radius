@@ -2,7 +2,8 @@
 ESPHome component for Kamstrup electricity meters provided by Radius in Denmark.
 
 This project replaces [Kamstrup-Radius-Interface.](https://github.com/Asbjoern/Kamstrup-Radius-Interface)
-Be aware that ESP8266 version is in another branch. This branch is ESP32 only.
+This branch supports both ESP32 and ESP8266. AES-GCM decryption uses Mbed TLS on ESP32 (PSA crypto on ESP-IDF 6) and BearSSL from the Arduino core on ESP8266.
+ESP8266 support on this branch has not been tested on hardware yet. The old ESP8266-only `esp8266` branch is frozen and gets no updates.
 
 ## This project uses:
 * Modified mbusparser library from Jalla2000's norwegian project https://github.com/jalla2000/kamstrup-mqtt

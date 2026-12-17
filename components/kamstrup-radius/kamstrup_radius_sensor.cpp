@@ -153,7 +153,7 @@ bool KamstrupRadiusSensor::decrypt(const VectorView& frame){
   const size_t cipher_len = frame.size()-headersize-footersize-18-12;
   uint8_t plaintext[cipher_len];
 
-#ifdef KAMSTRUP_LEGACY_GCM
+#if defined(KAMSTRUP_LEGACY_GCM)
   const uint8_t *authentication_tag = cipher_text + cipher_len;
   mbedtls_gcm_init(&m_ctx);
   int success = mbedtls_gcm_setkey(&m_ctx, MBEDTLS_CIPHER_ID_AES, encryption_key, sizeof(encryption_key)*8);
@@ -170,7 +170,23 @@ bool KamstrupRadiusSensor::decrypt(const VectorView& frame){
     ESP_LOGW(TAG, "authdecrypt failed: %i" ,success);
     return false;
   }
-#else
+#elif defined(KAMSTRUP_BEARSSL)
+  // BearSSL decrypts in place: work on the plaintext copy, then check the tag.
+  const uint8_t *authentication_tag = cipher_text + cipher_len;
+  memcpy(plaintext, cipher_text, cipher_len);
+  br_aes_ct_ctr_keys aes;
+  br_aes_ct_ctr_init(&aes, encryption_key, sizeof(encryption_key));
+  br_gcm_context gcm;
+  br_gcm_init(&gcm, &aes.vtable, br_ghash_ctmul32);
+  br_gcm_reset(&gcm, initialization_vector, sizeof(initialization_vector));
+  br_gcm_aad_inject(&gcm, additional_authenticated_data, sizeof(additional_authenticated_data));
+  br_gcm_flip(&gcm);
+  br_gcm_run(&gcm, 0, plaintext, cipher_len);
+  if (!br_gcm_check_tag_trunc(&gcm, authentication_tag, 12)) {
+    ESP_LOGW(TAG, "authdecrypt failed: tag mismatch");
+    return false;
+  }
+#elif defined(KAMSTRUP_PSA)
   const psa_algorithm_t alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_GCM, 12);
   if (key_id_ == 0) {
     psa_status_t status = psa_crypto_init();
